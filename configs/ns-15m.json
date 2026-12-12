@@ -1,0 +1,20 @@
+{
+  "seeds": [1, 2, 3],
+  "ns_steps": [3, 5, 7],
+  "layers": null,
+  "heads": null,
+  "width": null,
+  "vocab": 50304,
+  "steps": 1700,
+  "batch": 512,
+  "context": 1024,
+  "microbatch": 8,
+  "muon_lr": null,
+  "adamw_lr": null,
+  "warmup": null,
+  "warmdown": null,
+  "val_every": null,
+  "val_tokens": null,
+  "skip_timing": 10,
+  "checkpoint_every": 100
+}

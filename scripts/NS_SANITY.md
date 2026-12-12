@@ -17,10 +17,10 @@ python scripts/check_newton_schulz.py --output-dir results/ns_sanity_cpu
 3, 5 и 7 итераций, вычисления в FP64, FP32 и BF16. Папка результатов должна
 быть новой: скрипт откажется перезаписывать существующий каталог.
 
-При наличии CUDA можно проверить те же операции на GPU:
+На сервере команды проверку CUDA запускаем через очередь GPU.
 
 ```bash
-python scripts/check_newton_schulz.py --device cuda --dtypes fp64 fp32 bf16 fp16 --output-dir results/ns_sanity_cuda
+gpu-run python scripts/check_newton_schulz.py --device cuda --dtypes fp64 fp32 bf16 fp16 --output-dir "$HOME/results/ns_sanity_cuda"
 ```
 
 Поддержка типов зависит от оборудования и версии PyTorch. Ошибки отдельных
