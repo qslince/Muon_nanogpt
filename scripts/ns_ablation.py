@@ -1,4 +1,4 @@
-"""Prepare the matched Newton–Schulz runs and compare their final metrics."""
+"""Run a synthetic CPU check only. See b1/ns.py for the FineWeb experiment."""
 
 import argparse
 import csv
@@ -10,10 +10,8 @@ import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-TEMPLATE = REPO / "configs/ns-15m.json"
 SEEDS = [1, 2, 3]
 VARIANTS = [3, 5, 7]
-FIXED = dict(seeds=SEEDS, ns_steps=VARIANTS, steps=1700, batch=512, context=1024, vocab=50304)
 SMOKE = dict(
     seeds=SEEDS, ns_steps=VARIANTS, layers=1, heads=2, width=32, vocab=64,
     steps=6, batch=4, context=16, microbatch=2, muon_lr=0.00036, adamw_lr=0.002,
@@ -43,41 +41,13 @@ def code_version():
                 dirty=bool(git("status", "--porcelain", "--", *files)))
 
 
-def validate(c, smoke=False):
-    if set(c) != set(SMOKE):
-        raise ValueError(f"Unexpected or missing fields: {sorted(set(c) ^ set(SMOKE))}")
-    missing = [k for k, v in c.items() if v is None]
-    if missing:
-        raise ValueError("Fill from the 15M core configuration: " + ", ".join(missing))
-    for k, v in (SMOKE if smoke else FIXED).items():
-        if c[k] != v:
-            raise ValueError(f"Expected {k}={v}")
-    for k, v in c.items():
-        if k in ("seeds", "ns_steps"):
-            if not all(type(i) is int for i in v):
-                raise ValueError(k)
-        elif k.endswith("_lr"):
-            if type(v) not in (int, float) or not math.isfinite(v) or v <= 0:
-                raise ValueError(k)
-        elif type(v) is not int or v < (0 if k in ("warmup", "warmdown", "val_every") else 1):
-            raise ValueError(k)
-    if c["width"] % (2 * c["heads"]):
-        raise ValueError("Rotary attention requires an even head dimension")
-    if c["batch"] % c["microbatch"] or c["val_tokens"] % (c["microbatch"] * c["context"]):
-        raise ValueError("Incomplete train or validation microbatch")
-    if c["warmup"] + c["warmdown"] > c["steps"] or c["skip_timing"] >= min(c["steps"], c["checkpoint_every"]):
-        raise ValueError("Invalid schedule or timing window")
-
-
 def name(ns, seed):
     return f"ns{ns}-seed{seed}"
 
 
-def prepare(root, config, smoke=False):
-    validate(config, smoke)
+def prepare(root):
+    config = SMOKE
     version = code_version()
-    if not smoke and version["dirty"]:
-        raise ValueError("Commit the training code locally before preparing the final runs")
     root.mkdir(parents=True, exist_ok=False)
     common = {k: v for k, v in config.items() if k not in ("seeds", "ns_steps")}
     for seed in SEEDS:
@@ -85,16 +55,17 @@ def prepare(root, config, smoke=False):
             folder = root / name(ns, seed)
             folder.mkdir()
             write(folder / "config.json", dict(**common, **version, seed=seed, ns_steps=ns,
-                                                mode="smoke" if smoke else "fineweb"))
+                                                mode="smoke"))
     write(root / "plan.json", config)
 
 
 def check_config(c):
-    if c["seed"] not in SEEDS or c["ns_steps"] not in VARIANTS or c["mode"] not in ("smoke", "fineweb"):
+    if c["seed"] not in SEEDS or c["ns_steps"] not in VARIANTS or c["mode"] != "smoke":
         raise ValueError("Unknown seed, variant or dataset")
     plan = {k: v for k, v in c.items() if k not in ("commit", "code_sha256", "dirty", "seed", "mode")}
     plan.update(seeds=SEEDS, ns_steps=VARIANTS)
-    validate(plan, c["mode"] == "smoke")
+    if plan != SMOKE:
+        raise ValueError("Invalid CPU test config")
     return plan
 
 
@@ -122,10 +93,8 @@ def collect(root, core=None, *, baseline_only=False):
                     or not 0 < result["timed_steps"] <= c["steps"] - c["skip_timing"]
                     or result["tokens"] != c["steps"] * c["batch"] * c["context"]):
                 raise ValueError(f"{label}: different conditions or incomplete run")
-            env = result["environment"]
-            if c["mode"] == "fineweb" and (c["dirty"] or env["device"] == "cpu"
-                                           or not env["compile"] or not env["tracker"]):
-                raise ValueError(f"{label}: expected a clean GPU run")
+            if result["environment"]["device"] != "cpu":
+                raise ValueError("CPU results only")
             metrics = read(folder / "metrics.json")
             if [r["step"] for r in metrics] != list(range(c["steps"] + 1)):
                 raise ValueError(f"{label}: missing or duplicate steps")
@@ -158,8 +127,7 @@ def collect(root, core=None, *, baseline_only=False):
 
 def summarize(root, core=None):
     rows, common = collect(root, core)
-    smoke = common["mode"] == "smoke"
-    lines = ["# Проверка на CPU · синтетические данные" if smoke else "# Число итераций Newton–Schulz",
+    lines = ["# Проверка на CPU · синтетические данные",
              "", f"Коммит `{common['commit'][:10]}`. На прогон {common['steps']} шагов. "
              "В таблице среднее и выборочное стандартное отклонение по трём сидам.", "",
              "| Итерации | Финальный val loss | Время шага, мс |",
@@ -175,16 +143,7 @@ def summarize(root, core=None):
         row["delta_loss"] = row["val_loss"] - base["val_loss"]
         row["delta_ms"] = row["step_ms"] - base["step_ms"]
     lines.append("")
-    if smoke:
-        lines.append("Проверка кода. Эти числа не оценивают гипотезы на FineWeb.")
-    else:
-        for ns, key, claim in ((3, "delta_loss", "Loss выше при 3 итерациях"),
-                               (7, "delta_ms", "Шаг дольше при 7 итерациях")):
-            wins = sum(rows[ns, s][key] > 0 for s in SEEDS)
-            outcome = "подтвердилось" if wins >= 2 else "не подтвердилось"
-            lines.append(f"- {claim}, чем при 5, в {wins} из 3 пар. Ожидание {outcome}.")
-        if any(row["restarts"] for row in rows.values()):
-            lines.append("\nПосле каждого перезапуска прогрев исключён заново. Число учтённых шагов указано в CSV.")
+    lines.append("Проверка кода. Эти числа не оценивают гипотезы на FineWeb.")
     with (root / "runs.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=rows[3, 1].keys())
         writer.writeheader()
@@ -195,37 +154,13 @@ def summarize(root, core=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("plan", "prepare", "smoke", "summary", "check-core"):
-        sub = commands.add_parser(action)
-        if action in ("plan", "prepare"):
-            sub.add_argument("--config", type=Path, default=TEMPLATE)
-        if action != "plan":
-            sub.add_argument("root", type=Path)
-        if action in ("summary", "check-core"):
-            sub.add_argument("--core", type=Path, required=action == "check-core",
-                             help="Directory with matching NS=5 runs")
+    parser.add_argument("action", choices=["smoke"])
+    parser.add_argument("root", type=Path)
     args = parser.parse_args()
-    if args.action == "plan":
-        c = read(args.config)
-        print(f"NS {c['ns_steps']}, seeds {c['seeds']}, {c['steps'] * c['batch'] * c['context']:,} tokens/run")
-        if any(v is None for v in c.values()):
-            print("Pending:", ", ".join(k for k, v in c.items() if v is None))
-        else:
-            validate(c)
-            print("Non-embedding parameters:", 12 * c["layers"] * c["width"] ** 2)
-    elif args.action == "prepare":
-        prepare(args.root, read(args.config))
-    elif args.action == "check-core":
-        collect(args.root, args.core, baseline_only=True)
-        print("NS=5 matches the plan for seeds 1, 2 and 3. Other runs are checked at summary time.")
-    elif args.action == "smoke":
-        from train_ns import smoke_test
-        prepare(args.root, SMOKE, smoke=True)
-        smoke_test(args.root)
-        summarize(args.root)
-    else:
-        summarize(args.root, args.core)
+    from train_ns import smoke_test
+    prepare(args.root)
+    smoke_test(args.root)
+    summarize(args.root)
 
 
 if __name__ == "__main__":

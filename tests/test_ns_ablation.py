@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import torch
 
@@ -22,7 +21,7 @@ class AblationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         torch.set_num_threads(1)
-        cls.defs = runner.load_model_defs(cpu=True)
+        cls.defs = runner.load_model_defs()
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -31,7 +30,7 @@ class AblationTests(unittest.TestCase):
         self.data = self.root / "tokens"
         runner.synthetic_data(self.data)
         self.series = self.root / "runs"
-        ns.prepare(self.series, ns.SMOKE, smoke=True)
+        ns.prepare(self.series)
 
     def run_one(self, variant, seed=1, **kwargs):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -41,28 +40,6 @@ class AblationTests(unittest.TestCase):
         c = dict(ns.SMOKE, warmup=2)
         self.assertEqual([runner.lr_factor(c, i) for i in range(6)], [0.5, 1, 1, 1, 1, 0.5])
         self.assertEqual(runner.lr_factor(dict(c, warmup=0, warmdown=0), 5), 1.0)
-
-    def test_template_does_not_invent_rates(self):
-        with self.assertRaisesRegex(ValueError, "muon_lr"):
-            ns.prepare(self.root / "final", ns.read(ns.TEMPLATE))
-        self.assertFalse((self.root / "final").exists())
-
-    def test_final_configs_differ_only_in_seed_and_iterations(self):
-        # Fixture only. No weights or real training data required.
-        plan = dict(ns.read(ns.TEMPLATE), layers=8, width=384, heads=3, warmup=0, warmdown=500,
-                    muon_lr=0.00036, adamw_lr=0.002, val_every=50, val_tokens=1048576)
-        root = self.root / "fixture"
-        version = dict(ns.code_version(), dirty=False)
-        with patch.object(ns, "code_version", return_value=version):
-            ns.prepare(root, plan)
-        runs = [ns.read(p) for p in root.glob("*/config.json")]
-        self.assertEqual(len(runs), 9)
-        for c in runs:
-            self.assertEqual(ns.check_config(c), plan)
-            self.assertEqual(c["batch"] * c["context"] * c["steps"], 891289600)
-        for invalid in (dict(steps=500), dict(heads=5), dict(muon_lr=0), dict(seeds=[0, 1, 2])):
-            with self.assertRaises(ValueError):
-                ns.validate(plan | invalid)
 
     def test_momentum_input_and_iterations(self):
         defs = self.defs
@@ -94,7 +71,7 @@ class AblationTests(unittest.TestCase):
         original = self.series / ns.name(5, 1)
         metrics = ns.read(original / "metrics.json")
         self.series = self.root / "restart"
-        ns.prepare(self.series, ns.SMOKE, smoke=True)
+        ns.prepare(self.series)
         self.run_one(5, stop_at=3)
         with self.assertRaises(ValueError):
             self.run_one(5)
@@ -151,18 +128,6 @@ class AblationTests(unittest.TestCase):
             path.write_text(json.dumps(original | change), encoding="utf-8")
             with self.assertRaises(ValueError):
                 ns.collect(self.series, core)
-
-    def test_strict_paired_predictions(self):
-        rows = {(k, s): dict(ns=k, seed=s, val_loss=4.0, step_ms=20.0, restarts=0)
-                for k in ns.VARIANTS for s in ns.SEEDS}
-        rows[3, 1]["val_loss"] += 0.1
-        rows[3, 3]["val_loss"] += 0.1
-        rows[7, 2]["step_ms"] += 1.0
-        with patch.object(ns, "collect", return_value=(rows, dict(mode="fineweb", commit="test", steps=1700))):
-            ns.summarize(self.series)
-        report = (self.series / "summary.md").read_text(encoding="utf-8")
-        self.assertIn("2 из 3 пар. Ожидание подтвердилось", report)
-        self.assertIn("1 из 3 пар. Ожидание не подтвердилось", report)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,90 @@
+"""Check the B1/C interface with real baseline histories and temporary fixtures."""
+
+import csv
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "b1"))
+import ns
+import ns_report
+
+
+class SeriesTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_six_runs_match_b1(self):
+        planned = list(ns.jobs())
+        self.assertEqual(len(planned), 6)
+        self.assertEqual({(k, s) for _, s, k in planned}, {(k, s) for k in (3, 7) for s in (1, 2, 3)})
+        for name, seed, k in planned:
+            base = ns.read(ns.baseline(seed) / "config.json")
+            job = ns.ns_job(name)
+            self.assertEqual((job["ns_steps"], job["seed"]), (k, seed))
+            self.assertEqual(job["steps"] * ns.BATCH, 891289600)
+            ns.check_conditions(base | job)
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                ns.check_conditions(base | job | {"lr": job["lr"] / 10})
+            with self.assertRaises(ValueError):
+                ns.check_initial(job, 0.1)
+
+    def test_config_has_no_extra_lr_factor(self):
+        path = self.root / "plan.json"
+        config = ns.read(ns.CONFIG)
+        config["muon_lr"] *= 0.1
+        path.write_text(json.dumps(config))
+        with patch.object(ns, "CONFIG", path), self.assertRaises(ValueError):
+            ns.ns_job("15M-NS3-s1")
+
+    def test_strict_paired_predictions(self):
+        rows = {(k, s): dict(ns=k, seed=s, name="fixture", val_loss=4., step_s=2.,
+                              seconds=1., run_id="test", commit="test")
+                for k in (3, 5, 7) for s in ns.SEEDS}
+        rows[3, 1]["val_loss"] += .1
+        rows[3, 3]["val_loss"] += .1
+        rows[7, 2]["step_s"] += .01
+        report = ns_report.report(rows)
+        self.assertIn("2 из 3 пар. Ожидание подтвердилось", report)
+        self.assertIn("1 из 3 пар. Ожидание не подтвердилось", report)
+
+    def test_incomplete_series_has_no_report(self):
+        with self.assertRaises(FileNotFoundError):
+            ns_report.export(self.root, self.root / "summary")
+        self.assertFalse((self.root / "summary").exists())
+
+    def test_history_and_report(self):
+        # Reuse the archived curves in a disposable test directory to exercise
+        # validation and exact ties. No experimental result is produced here.
+        for name, seed, k in ns.jobs():
+            folder = self.root / name
+            folder.mkdir()
+            source = ns.baseline(seed)
+            config = ns.read(source / "config.json") | ns.ns_job(name) | {"commit": "test"}
+            result = ns.read(source / "result.json") | config | {"run_id": "test-" + name}
+            (folder / "config.json").write_text(json.dumps(config))
+            (folder / "result.json").write_text(json.dumps(result))
+            shutil.copyfile(source / "history.jsonl", folder / "history.jsonl")
+        out = self.root / "tables"
+        ns_report.export(self.root, out)
+        with (out / "paired.csv").open(encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 9)
+        self.assertTrue(all(float(r["delta_loss"]) == float(r["delta_ms"]) == 0 for r in rows))
+        self.assertEqual(len((out / "validation.csv").read_text().splitlines()), 9 * 35 + 1)
+        with self.assertRaises(ValueError):
+            ns.check_run(folder, name, revision="different")
+        history = folder / "history.jsonl"
+        history.write_text("\n".join(history.read_text().splitlines()[:-1]))
+        with self.assertRaises(ValueError):
+            ns.check_run(folder, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

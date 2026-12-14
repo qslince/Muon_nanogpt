@@ -1,34 +1,27 @@
-"""Train one matched Muon run. The server entry point is scripts/run_ns.sh."""
+"""Tiny CPU test of the Muon update. Real runs always use b1/train.py."""
 
-# ruff: noqa: E402
-import argparse
 import hashlib
 import math
 import os
 import platform
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from types import SimpleNamespace
-
-# Start before the expensive imports, after the queue grants access.
-STARTED = time.perf_counter()
 
 import numpy as np
 import torch
-import torch._inductor.config as inductor
 from torch import nn
 from torch.nn import functional as F
 
 from ns_ablation import (
-    REPO, SEEDS, VARIANTS, check_config, code_version, name, read, write,
+    REPO, SEEDS, VARIANTS, check_config, name, read, write,
 )
 
 # Same snapshot as results/ns-sanity-20261029. Ignore checkout line endings.
 SOURCE_HASH = "943466fdb3f78438c8cc9db0a8a4b5524694c11d7fb9661ee4a07ae7647fa269"
 
 
-def load_model_defs(cpu):
+def load_model_defs():
     """Reuse the pinned model and optimizer without starting the upstream DDP job."""
     path = REPO / "source_code/train_gpt2.py"
     source = path.read_text(encoding="utf-8")
@@ -40,8 +33,7 @@ def load_model_defs(cpu):
     source = source.replace(r"\sim", r"\\sim")  # LaTeX in the upstream docstring
     # With one rank, summing updates across ranks is the identity.
     source = source.replace("dist.all_reduce(updates_flat, op=dist.ReduceOp.SUM)", "")
-    if cpu:
-        source = source.replace("device='cuda'", "device='cpu'").replace("@torch.compile", "")
+    source = source.replace("device='cuda'", "device='cpu'").replace("@torch.compile", "")
     namespace = dict(torch=torch, nn=nn, F=F, dataclass=dataclass, __name__=__name__)
     exec(compile(source, str(path), "exec"), namespace)
     return SimpleNamespace(**namespace)
@@ -82,8 +74,7 @@ class Batches:
 
 
 def loaders(data, c):
-    count = 1 if c["mode"] == "smoke" else 10
-    files = [data / f"fineweb_train_{i:06d}.bin" for i in range(1, count + 1)]
+    files = [data / "fineweb_train_000001.bin"]
     train = Batches(files, c, c["steps"] * (c["batch"] // c["microbatch"]))
     val = Batches([data / "fineweb_val_000000.bin"], c, c["val_tokens"] // train.size)
     return train, val
@@ -99,32 +90,25 @@ def lr_factor(c, i):
 
 def optimizers(defs, model, c):
     head = torch.optim.AdamW(model.lm_head.parameters(), lr=c["adamw_lr"], betas=(0.9, 0.95),
-                             weight_decay=0, fused=c["mode"] == "fineweb")
+                             weight_decay=0, fused=False)
     muon = defs.Muon(model.transformer.h.parameters(), lr=c["muon_lr"], momentum=0.95,
                      nesterov=True, backend="newtonschulz5", backend_steps=c["ns_steps"])
     return head, muon
 
 
-def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_at=None):
+def train(folder, data, defs, *, resume=False, stop_at=None):
     """Use one optimizer step per global batch. stop_at is only for CPU restart tests."""
-    started = time.perf_counter() if started is None else started
+    started = time.perf_counter()
     c = read(folder / "config.json")
     check_config(c)
-    cpu = c["mode"] == "smoke"
-    if not cpu and (tracker is None or stop_at is not None):
-        raise ValueError("Full runs require a tracker and the complete schedule")
-    device = "cpu" if cpu else "cuda"
+    device = "cpu"
     if (folder / "result.json").exists():
         raise FileExistsError(f"Already finished: {folder}")
     checkpoint = folder / "last.pt"
     if resume != checkpoint.exists():
         raise ValueError("Use --resume only with an existing last.pt")
-    env = dict(device="cpu" if cpu else torch.cuda.get_device_name(0),
-               torch=str(torch.__version__), numpy=np.__version__, python=platform.python_version(),
-               cuda=torch.version.cuda, compile=not cpu, tracker=tracker is not None)
-    if tracker:
-        import wandb
-        env["wandb"] = wandb.__version__
+    env = dict(device=device, torch=str(torch.__version__), numpy=np.__version__,
+               python=platform.python_version())
     train_data, val_data = loaders(data, c)
     metadata = dict(config=c, environment=env, data=train_data.hashes | val_data.hashes)
     torch.manual_seed(c["seed"])
@@ -145,21 +129,12 @@ def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_
         first, elapsed, measured = state["step"], state["wall_s"], state["measured"]
         restarts, history, timed = state["restarts"] + 1, state["history"], state["timed"]
         torch.set_rng_state(state["rng"])
-        if not cpu:
-            torch.cuda.set_rng_state(state["cuda_rng"])
         del state
-    if not cpu:
-        inductor.coordinate_descent_tuning = True
-    forward = model if cpu else torch.compile(model)
     accumulation = c["batch"] // c["microbatch"]
     val_steps = c["val_tokens"] // val_data.size
-    run_id = tracker.id if tracker else f"cpu-smoke-{restarts}"
+    run_id = f"cpu-smoke-{restarts}"
     history_path = folder / "metrics.json"
     write(folder / "metadata.json", metadata)
-
-    def sync():
-        if not cpu:
-            torch.cuda.synchronize()
 
     def wall():
         return elapsed + time.perf_counter() - started
@@ -167,9 +142,9 @@ def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_
     def evaluate():
         model.eval()
         total = torch.zeros((), device=device)
-        with torch.no_grad(), torch.autocast(device, dtype=torch.bfloat16, enabled=not cpu):
+        with torch.no_grad():
             for i in range(val_steps):
-                _, loss = forward(*val_data.get(i, device), return_logits=False)
+                _, loss = model(*val_data.get(i, device), return_logits=False)
                 total += loss
         return total.item() / val_steps
 
@@ -177,8 +152,6 @@ def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_
         if not all(math.isfinite(v) for v in row.values()):
             raise FloatingPointError(f"Non-finite metric at step {row['step']}")
         history.append(dict(row, run_id=run_id))
-        if tracker:
-            tracker.log(row, step=row["step"])
         if "val_loss" in row:
             write(history_path, history)
             print(f"{folder.name} step={row['step']} val_loss={row['val_loss']:.6f}", flush=True)
@@ -187,21 +160,18 @@ def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_
         tmp = checkpoint.with_suffix(".tmp")
         torch.save(dict(metadata=metadata, step=step, wall_s=wall(), measured=measured,
                         restarts=restarts, timed=timed, history=history, model=model.state_dict(),
-                        optimizers=[opt.state_dict() for opt in opts], rng=torch.get_rng_state(),
-                        cuda_rng=None if cpu else torch.cuda.get_rng_state()), tmp)
+                        optimizers=[opt.state_dict() for opt in opts], rng=torch.get_rng_state()), tmp)
         os.replace(tmp, checkpoint)
 
     if not first:
         log(dict(step=0, val_loss=evaluate()))
     for i in range(first, c["steps"]):
         model.train()
-        sync()
         begin = time.perf_counter()
         loss_sum = torch.zeros((), device=device)
         for j in range(accumulation):
             x, y = train_data.get(i * accumulation + j, device)
-            with torch.autocast(device, dtype=torch.bfloat16, enabled=not cpu):
-                _, loss = forward(x, y, return_logits=False)
+            _, loss = model(x, y, return_logits=False)
             loss_sum += loss.detach()
             loss.backward()
         for p in model.parameters():
@@ -211,9 +181,7 @@ def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_
             opt.param_groups[0]["lr"] = lr * factor
             opt.step()
         model.zero_grad(set_to_none=True)
-        sync()
         duration = time.perf_counter() - begin
-        # A restarted process may recompile. Skip the warm-up in every segment.
         use_time = i - first >= c["skip_timing"]
         if use_time:
             measured += duration
@@ -233,10 +201,7 @@ def train(folder, data, defs, *, resume=False, tracker=None, started=None, stop_
         raise ValueError("No training steps after warm-up")
     result = dict(**metadata, step=step, timed_steps=timed, step_ms=1000 * measured / timed,
                   val_loss=row["val_loss"], tokens=step * c["batch"] * c["context"],
-                  wall_s=wall(), run_id=run_id, restarts=restarts,
-                  peak_mib=0 if cpu else torch.cuda.max_memory_allocated() // 2**20)
-    if tracker:
-        tracker.summary.update({k: result[k] for k in ("val_loss", "step_ms", "wall_s", "tokens")})
+                  wall_s=wall(), run_id=run_id, restarts=restarts)
     write(folder / "result.json", result)
     return result
 
@@ -253,36 +218,9 @@ def synthetic_data(path):
 
 def smoke_test(root):
     torch.set_num_threads(1)
-    defs = load_model_defs(cpu=True)
+    defs = load_model_defs()
     data = root / "synthetic"
     synthetic_data(data)
     for seed in SEEDS:
         for ns in VARIANTS:
             train(root / name(ns, seed), data, defs)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", type=Path)
-    parser.add_argument("data", type=Path)
-    parser.add_argument("--resume", action="store_true")
-    args = parser.parse_args()
-    c = read(args.folder / "config.json")
-    plan = check_config(c)
-    if plan != read(args.folder.parent / "plan.json") or args.folder.name != name(c["ns_steps"], c["seed"]):
-        parser.error("Run configuration does not match the original series")
-    if c["mode"] != "fineweb" or any(c[k] != v for k, v in code_version().items()) or c["dirty"]:
-        parser.error("Use a final configuration from this clean code revision")
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
-        parser.error("CUDA with BF16 required")
-    if os.environ.get("TORCHDYNAMO_DISABLE") == "1":
-        parser.error("The final series requires torch.compile")
-    import wandb
-    with wandb.init(project="muon-nanogpt", mode="offline", config=c,
-                    name=args.folder.name, dir=str(args.folder.resolve())) as run:
-        train(args.folder, args.data, load_model_defs(cpu=False), resume=args.resume,
-              tracker=run, started=STARTED)
-
-
-if __name__ == "__main__":
-    main()
