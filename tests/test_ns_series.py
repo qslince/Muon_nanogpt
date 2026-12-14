@@ -12,9 +12,18 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "b1"))
 import ns
 import ns_report
+import ns_tracking
 
 
 class SeriesTests(unittest.TestCase):
+    def test_tracker_order_uses_step(self):
+        history = [dict(step=0), dict(step=1, step_s=2.1), dict(step=2, step_s=2.3)]
+        metrics = [dict(step=2, value=2.3, timestamp=1000), dict(step=1, value=2.1, timestamp=1100)]
+        self.assertEqual(ns_tracking.check_series(metrics, history, "step_s"), [1100, 1000])
+        for bad in [metrics[:1], metrics * 2, [metrics[0] | {"value": 2.4}, metrics[1]]]:
+            with self.assertRaises(ValueError):
+                ns_tracking.check_series(bad, history, "step_s")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -78,6 +87,15 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(len(rows), 9)
         self.assertTrue(all(float(r["delta_loss"]) == float(r["delta_ms"]) == 0 for r in rows))
         self.assertEqual(len((out / "validation.csv").read_text().splitlines()), 9 * 35 + 1)
+        with (out / "timing.csv").open(encoding="utf-8") as f:
+            windows = list(csv.DictReader(f))
+        self.assertEqual(len(windows), 9 * 34)
+        for r in rows:
+            group = [w for w in windows if (w["seed"], w["ns"]) == (r["seed"], r["ns"])]
+            self.assertEqual([int(w["timed_steps"]) for w in group], [40] + [50] * 33)
+            self.assertEqual([int(w["step"]) for w in group], list(range(50, 1701, 50)))
+            total = sum(int(w["timed_steps"]) * float(w["mean_s"]) for w in group)
+            self.assertAlmostEqual(total * 1000 / 1690, float(r["step_ms"]))
         with self.assertRaises(ValueError):
             ns.check_run(folder, name, revision="different")
         history = folder / "history.jsonl"

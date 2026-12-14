@@ -74,7 +74,19 @@ def report(rows):
     return "\n".join(lines) + "\n"
 
 
-def export(runs, out):
+def intervals(history):
+    """Keep the original validation grid. Weight timing windows by their step count."""
+    times = []
+    for row in history:
+        if row["step"] > 10:
+            times.append(row["step_s"])
+        if row["step"] and "val_loss" in row:
+            yield dict(step=row["step"], val_loss=row["val_loss"],
+                       timed_steps=len(times), mean_s=mean(times))
+            times.clear()
+
+
+def export(runs, out, plot=False):
     if not __debug__:
         raise ValueError("Run without -O so history checks remain active")
     rows = collect(runs)
@@ -84,16 +96,28 @@ def export(runs, out):
         writer = csv.DictWriter(f, fieldnames=pairs[0].keys())
         writer.writeheader()
         writer.writerows(pairs)
+    traces = {}
     with (out / "validation.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(["ns", "seed", "step", "val_loss"])
         for r in pairs:
             folder = baseline(r["seed"]) if r["ns"] == 5 else runs / r["name"]
             with (folder / "history.jsonl").open(encoding="utf-8") as stream:
-                for point in map(json.loads, stream):
-                    if "val_loss" in point:
-                        writer.writerow([r["ns"], r["seed"], point["step"], point["val_loss"]])
+                history = list(map(json.loads, stream))
+            for point in history:
+                if "val_loss" in point:
+                    writer.writerow([r["ns"], r["seed"], point["step"], point["val_loss"]])
+            traces[r["ns"], r["seed"]] = list(intervals(history))
+    with (out / "timing.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["ns", "seed", "step", "val_loss", "timed_steps", "mean_s"])
+        writer.writeheader()
+        for (ns, seed), points in traces.items():
+            writer.writerows(dict(point, ns=ns, seed=seed) for point in points)
     (out / "summary.md").write_text(report(rows), encoding="utf-8")
+    if plot:
+        from ns_plots import comparison, history_plot
+        comparison(out, pairs)
+        history_plot(out, traces)
     print(out / "summary.md")
 
 
@@ -101,5 +125,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=Path, help="Directory containing the six 15M-NS* folders")
     parser.add_argument("out", type=Path, help="New directory for tables")
+    parser.add_argument("--plot", action="store_true", help="Also draw paired differences and trajectories")
     args = parser.parse_args()
-    export(args.runs, args.out)
+    export(args.runs, args.out, args.plot)
