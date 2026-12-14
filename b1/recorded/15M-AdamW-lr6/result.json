@@ -1,0 +1,33 @@
+{
+  "name": "15M-AdamW-lr6",
+  "size": "15M",
+  "stage": "sweep",
+  "opt": "AdamW",
+  "seed": 0,
+  "steps": 425,
+  "lr": 0.003,
+  "head_lr": 0.003,
+  "tracker": "http://127.0.0.1:5050",
+  "project": "muon-vs-adamw",
+  "owner": "nikon",
+  "shape": {
+    "n_layer": 8,
+    "n_head": 3,
+    "n_embd": 384
+  },
+  "commit": "30e73c6e0c8da06d78ea86102c33630472857a1c",
+  "params": 33472512,
+  "hidden": 14155776,
+  "torch": "2.10.0+cu128",
+  "cuda": "12.8",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "python": "3.12.3",
+  "mlflow_version": "3.18.1",
+  "val_loss": 5.932494428008789,
+  "seconds": 1202.4628879789998,
+  "step_s": 2.2353999951108783,
+  "tokens": 222822400,
+  "tok_s": 234538.7855178888,
+  "url": "http://127.0.0.1:5050/#/experiments/1/runs/3a0a28dbc63e4ca9b576fa78717bdd29",
+  "run_id": "3a0a28dbc63e4ca9b576fa78717bdd29"
+}

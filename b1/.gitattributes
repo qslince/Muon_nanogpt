@@ -1,2 +1,5 @@
 *.sha256 text eol=lf
 *.csv text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.ipynb text eol=lf
