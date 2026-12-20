@@ -3,7 +3,6 @@
 import argparse
 import json
 import math
-from pathlib import Path
 
 from protocol import BATCH, ROOT, STEPS, model_config
 from verify import COMMIT, DATA, check_history, validate
