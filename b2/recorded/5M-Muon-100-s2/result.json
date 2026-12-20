@@ -1,0 +1,33 @@
+{
+  "name": "5M-Muon-100-s2",
+  "size": "5M",
+  "stage": "final",
+  "opt": "Muon",
+  "seed": 2,
+  "steps": 570,
+  "head_lr": 0.0015194870523363554,
+  "lr": 0.0014331858139925904,
+  "tracker": "http://127.0.0.1:5050",
+  "project": "muon-vs-adamw",
+  "owner": "platon",
+  "shape": {
+    "n_layer": 6,
+    "n_head": 2,
+    "n_embd": 256
+  },
+  "commit": "30e73c6e0c8da06d78ea86102c33630472857a1c",
+  "params": 17596416,
+  "hidden": 4718592,
+  "torch": "2.10.0+cu128",
+  "cuda": "12.8",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "python": "3.12.3",
+  "mlflow_version": "3.18.1",
+  "val_loss": 4.384828105382622,
+  "seconds": 977.4655916349984,
+  "step_s": 1.3294081365392556,
+  "tokens": 298844160,
+  "tok_s": 394377.00551828876,
+  "url": "http://127.0.0.1:5050/#/experiments/1/runs/4f547cd785d84cd9b0842a756f90aa67",
+  "run_id": "4f547cd785d84cd9b0842a756f90aa67"
+}
