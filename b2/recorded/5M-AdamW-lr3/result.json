@@ -1,0 +1,33 @@
+{
+  "name": "5M-AdamW-lr3",
+  "size": "5M",
+  "stage": "sweep",
+  "opt": "AdamW",
+  "seed": 0,
+  "steps": 143,
+  "lr": 0.0003898059840916188,
+  "head_lr": 0.0003898059840916188,
+  "tracker": "http://127.0.0.1:5050",
+  "project": "muon-vs-adamw",
+  "owner": "platon",
+  "shape": {
+    "n_layer": 6,
+    "n_head": 2,
+    "n_embd": 256
+  },
+  "commit": "30e73c6e0c8da06d78ea86102c33630472857a1c",
+  "params": 17596416,
+  "hidden": 4718592,
+  "torch": "2.10.0+cu128",
+  "cuda": "12.8",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "python": "3.12.3",
+  "mlflow_version": "3.18.1",
+  "val_loss": 6.380653680860994,
+  "seconds": 332.63233926000066,
+  "step_s": 1.3686413395489376,
+  "tokens": 74973184,
+  "tok_s": 383071.8719725281,
+  "url": "http://127.0.0.1:5050/#/experiments/1/runs/918a0689dc1e4ebba54e692196eb42ef",
+  "run_id": "918a0689dc1e4ebba54e692196eb42ef"
+}
