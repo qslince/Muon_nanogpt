@@ -13,9 +13,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "b1"))
 import ns
 import ns_report
 import ns_tracking
+import report_check
 
 
 class SeriesTests(unittest.TestCase):
+    def test_interpolation_scale(self):
+        rows = [dict(seed=s, opt=opt, steps=steps, val_loss=loss) for s in ns.SEEDS
+                for opt, steps, loss in [("AdamW", 1700, 4), ("Muon", 850, 5), ("Muon", 1020, 3)]]
+        weight, linear, log_steps = report_check.interpolation(rows)
+        self.assertEqual((weight, linear), (.5, 935))
+        self.assertAlmostEqual(log_steps, (850 * 1020) ** .5)
+        for r in rows:
+            if r["opt"] == "AdamW":
+                r["val_loss"] = 6
+        with self.assertRaises(ValueError):
+            report_check.interpolation(rows)
+
     def test_tracker_order_uses_step(self):
         history = [dict(step=0), dict(step=1, step_s=2.1), dict(step=2, step_s=2.3)]
         metrics = [dict(step=2, value=2.3, timestamp=1000), dict(step=1, value=2.1, timestamp=1100)]
