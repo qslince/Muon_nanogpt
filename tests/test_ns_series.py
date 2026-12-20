@@ -17,6 +17,12 @@ import report_check
 
 
 class SeriesTests(unittest.TestCase):
+    def test_t4_scenario_preserves_overhead_and_excludes_warmup(self):
+        baseline = dict(steps=1700, step_s=2, seconds=4000)
+        extra = dict(ns=7, step_ms=2000, seconds=4000)
+        expected = 2 * (620 + 3380 * 736 / 300) / 3600
+        self.assertAlmostEqual(report_check.t4_scenario([baseline, extra]), expected)
+
     def test_interpolation_scale(self):
         rows = [dict(seed=s, opt=opt, steps=steps, val_loss=loss) for s in ns.SEEDS
                 for opt, steps, loss in [("AdamW", 1700, 4), ("Muon", 850, 5), ("Muon", 1020, 3)]]
@@ -27,6 +33,27 @@ class SeriesTests(unittest.TestCase):
             if r["opt"] == "AdamW":
                 r["val_loss"] = 6
         with self.assertRaises(ValueError):
+            report_check.interpolation(rows)
+
+    def test_small_model_interpolation_ignores_sweep(self):
+        rows = [dict(seed=s, opt=o, steps=n, val_loss=v) for s in ns.SEEDS
+                for o, n, v in [("AdamW", 570, 5), ("Muon", 342, 6),
+                                ("Muon", 456, 2), ("Muon", 570, 1)]]
+        rows.append(dict(seed=0, opt="Muon", steps=143, val_loss=4))
+        weight, linear, log_steps = report_check.interpolation(rows)
+        self.assertEqual((weight, linear), (.25, 370.5))
+        self.assertAlmostEqual(log_steps, 342 * (456 / 342) ** .25)
+        with self.assertRaisesRegex(ValueError, "seeds"):
+            report_check.interpolation(rows + [rows[1]])
+        for r in rows:
+            if r["steps"] == 342:
+                r["val_loss"] = 9 if r["seed"] == 1 else 4
+        self.assertIsNone(report_check.interpolation(rows, omit=1))
+        self.assertIsNotNone(report_check.interpolation(rows, omit=2))
+        for r in rows:
+            if r["steps"] == 342:
+                r["val_loss"] = 0
+        with self.assertRaisesRegex(ValueError, "decrease"):
             report_check.interpolation(rows)
 
     def test_tracker_order_uses_step(self):
