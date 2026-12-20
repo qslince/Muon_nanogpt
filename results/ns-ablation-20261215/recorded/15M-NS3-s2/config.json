@@ -1,0 +1,29 @@
+{
+  "name": "15M-NS3-s2",
+  "seed": 2,
+  "ns_steps": 3,
+  "stage": "NS",
+  "size": "15M",
+  "opt": "Muon",
+  "steps": 1700,
+  "head_lr": 0.0007696136340726084,
+  "lr": 0.000570561549286001,
+  "checkpoint_every": 250,
+  "baseline_commit": "30e73c6e0c8da06d78ea86102c33630472857a1c",
+  "tracker": "http://127.0.0.1:5050",
+  "project": "muon-vs-adamw",
+  "owner": "aleksei",
+  "shape": {
+    "n_layer": 8,
+    "n_head": 3,
+    "n_embd": 384
+  },
+  "commit": "288f453f06b3b9523bee7cc1b4c628230a0a9f6a",
+  "params": 33472512,
+  "hidden": 14155776,
+  "torch": "2.10.0+cu128",
+  "cuda": "12.8",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "python": "3.12.3",
+  "mlflow_version": "3.18.1"
+}
