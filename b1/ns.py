@@ -1,4 +1,4 @@
-"""C: run the two extra Muon variants using the archived 15M baseline."""
+"""C: run the2 two extra Muon variants using the archived 15M baseline."""
 
 import argparse
 import json
