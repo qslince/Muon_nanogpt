@@ -21,6 +21,18 @@
 
 [27 запусков на 15M](b1/recorded/summary.csv) · [24 запуска на 5M](b2/recorded/summary.csv) · [Команды для 15M и 5M](b1/README.md#запуск-серий)
 
+## Проверка результатов без GPU
+
+[Сводка и границы проверки](results/verification/README.md) · [57 запусков](results/verification/report_check.txt) · [Логи авторов и пилот](results/verification/report_tables/evidence.md) · [Точки валидации](results/verification/report_tables/validation.csv)
+
+Для сверки архивов и сохранённых результатов запустите из корня проекта в отдельном окружении Python 3.12:
+
+```bash
+python -m pip install numpy==2.2.6
+python -m unittest discover -s tests -p 'test_verification_results.py' -v
+python -m unittest discover -s tests -p 'test_ns_series.py' -v
+```
+
 ## Материалы проекта
 
 - [Журнал решений](DECISIONS.md).
