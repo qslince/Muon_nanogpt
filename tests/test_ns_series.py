@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "b1"))
 import ns
 import ns_report
 import ns_tracking
+import report_check
 
 
 class SeriesTests(unittest.TestCase):
@@ -48,6 +49,45 @@ class SeriesTests(unittest.TestCase):
             self.assertEqual(row["name"], run["name"])
             self.assertEqual(float(row["trainer_s"]), float(run["seconds"]))
 
+    def test_t4_scenario_preserves_overhead_and_excludes_warmup(self):
+        baseline = dict(steps=1700, step_s=2, seconds=4000)
+        extra = dict(ns=7, step_ms=2000, seconds=4000)
+        expected = 2 * (620 + 3380 * 736 / 300) / 3600
+        self.assertAlmostEqual(report_check.t4_scenario([baseline, extra]), expected)
+
+    def test_interpolation_scale(self):
+        rows = [dict(seed=s, opt=opt, steps=steps, val_loss=loss) for s in ns.SEEDS
+                for opt, steps, loss in [("AdamW", 1700, 4), ("Muon", 850, 5), ("Muon", 1020, 3)]]
+        weight, linear, log_steps = report_check.interpolation(rows)
+        self.assertEqual((weight, linear), (.5, 935))
+        self.assertAlmostEqual(log_steps, (850 * 1020) ** .5)
+        for r in rows:
+            if r["opt"] == "AdamW":
+                r["val_loss"] = 6
+        with self.assertRaises(ValueError):
+            report_check.interpolation(rows)
+
+    def test_small_model_interpolation_ignores_sweep(self):
+        rows = [dict(seed=s, opt=o, steps=n, val_loss=v) for s in ns.SEEDS
+                for o, n, v in [("AdamW", 570, 5), ("Muon", 342, 6),
+                                ("Muon", 456, 2), ("Muon", 570, 1)]]
+        rows.append(dict(seed=0, opt="Muon", steps=143, val_loss=4))
+        weight, linear, log_steps = report_check.interpolation(rows)
+        self.assertEqual((weight, linear), (.25, 370.5))
+        self.assertAlmostEqual(log_steps, 342 * (456 / 342) ** .25)
+        with self.assertRaisesRegex(ValueError, "seeds"):
+            report_check.interpolation(rows + [rows[1]])
+        for r in rows:
+            if r["steps"] == 342:
+                r["val_loss"] = 9 if r["seed"] == 1 else 4
+        self.assertIsNone(report_check.interpolation(rows, omit=1))
+        self.assertIsNotNone(report_check.interpolation(rows, omit=2))
+        for r in rows:
+            if r["steps"] == 342:
+                r["val_loss"] = 0
+        with self.assertRaisesRegex(ValueError, "decrease"):
+            report_check.interpolation(rows)
+
     def test_tracker_order_uses_step(self):
         history = [dict(step=0), dict(step=1, step_s=2.1), dict(step=2, step_s=2.3)]
         metrics = [dict(step=2, value=2.3, timestamp=1000), dict(step=1, value=2.1, timestamp=1100)]
@@ -60,6 +100,35 @@ class SeriesTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_launch_rechecks_completed_runs_and_submits_only_missing_ones(self):
+        names = [name for name, _, _ in ns.jobs()]
+        done = self.root / "runs" / names[0]
+        done.mkdir(parents=True)
+        (done / "result.json").write_text("{}")
+        result = dict(val_loss=4, step_s=2, run_id="test")
+        with (patch.object(ns, "ROOT", self.root), patch.dict(ns.os.environ, FINEWEB=str(self.root)),
+              patch.object(ns, "subprocess") as commands, patch("series.table") as table,
+              patch.object(ns, "check_run", return_value=result) as verify, patch("builtins.print")):
+            commands.check_output.side_effect = ["rev\n", b""]
+            ns.launch()
+        calls = [call.args[0] for call in commands.run.call_args_list]
+        self.assertEqual(calls[0][:2], ["sha256sum", "-c"])
+        self.assertEqual([(cmd[0], cmd[-1]) for cmd in calls[1:]], [("gpu-run", n) for n in names[1:]])
+        self.assertEqual([call.args for call in verify.call_args_list],
+                         [(self.root / "runs" / n, n, "rev") for n in names])
+        self.assertEqual(table.call_count, len(names))
+
+    def test_launch_stops_before_overwriting_incomplete_run(self):
+        name, _, _ = next(ns.jobs())
+        (self.root / "runs" / name).mkdir(parents=True)
+        with (patch.object(ns, "ROOT", self.root), patch.dict(ns.os.environ, FINEWEB=str(self.root)),
+              patch.object(ns, "subprocess") as commands):
+            commands.check_output.side_effect = ["rev", b""]
+            with self.assertRaisesRegex(FileExistsError, "Incomplete run"):
+                ns.launch()
+        commands.run.assert_called_once()
+        self.assertEqual(commands.run.call_args.args[0][0], "sha256sum")
 
     def test_six_runs_match_b1(self):
         planned = list(ns.jobs())

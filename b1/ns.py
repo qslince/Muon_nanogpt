@@ -1,8 +1,13 @@
-"""Validate the NS archive and print the matched 15M jobs without starting training."""
+"""C: run the two extra Muon variants using the archived 15M baseline."""
 
 import argparse
 import json
 import math
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 from protocol import BATCH, ROOT, STEPS, model_config
 from verify import COMMIT, DATA, check_history, validate
@@ -60,6 +65,19 @@ def check_initial(job, loss):
         raise ValueError(f"Different initial loss: {loss} vs {initial}")
 
 
+def save_checkpoint(job, step, model, opts, loader):
+    """Save outside the step timer. Keep weights in the participant's directory."""
+    import torch
+
+    folder = ROOT / "runs" / job["name"]
+    tmp = folder / "last.tmp"
+    torch.save(dict(job=job, step=step, model=model.state_dict(),
+                    optimizers=[opt.state_dict() for opt in opts],
+                    shard=loader.current_shard, position=loader.current_position,
+                    cpu_rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state()), tmp)
+    tmp.replace(folder / "last.pt")
+
+
 def check_run(folder, name, revision=None):
     config = read(folder / "config.json")
     result = read(folder / "result.json")
@@ -77,16 +95,43 @@ def check_run(folder, name, revision=None):
     return result
 
 
+def launch():
+    from series import table
+
+    data = Path(os.environ["FINEWEB"]).resolve()
+    subprocess.run(["sha256sum", "-c", str(ROOT / "fineweb.sha256")], cwd=data, check=True)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "b1", "source_code",
+                                     "configs", "docs/pre-registration.md"], cwd=ROOT.parent)
+    if dirty:
+        raise ValueError("Commit the code and configuration before starting")
+    for name, _, _ in jobs():
+        folder = ROOT / "runs" / name
+        if not (folder / "result.json").exists():
+            if folder.exists():
+                raise FileExistsError(f"Incomplete run in {folder}. Inspect before restarting.")
+            print("Submitting", name, revision, flush=True)
+            with tempfile.TemporaryDirectory() as cache:
+                env = dict(os.environ, TORCHINDUCTOR_CACHE_DIR=cache, TRITON_CACHE_DIR=cache + "/triton")
+                subprocess.run(["gpu-run", sys.executable, str(ROOT / "train.py"), name],
+                               cwd=ROOT, env=env, check=True)
+        result = check_run(folder, name, revision)
+        print("Verified", name, result["val_loss"], result["step_s"], result["run_id"], flush=True)
+        table()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["plan"])
-    parser.parse_args()
+    parser.add_argument("action", choices=["plan", "run"])
+    args = parser.parse_args()
     if not __debug__:
         parser.error("Verification requires Python assertions")
     validate()
     for name, seed, ns in jobs():
         job = ns_job(name)
         print(name, job["steps"], job["lr"], job["head_lr"], "NS", ns, "seed", seed)
+    if args.action == "run":
+        launch()
 
 
 if __name__ == "__main__":
