@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -30,7 +31,15 @@ def table():
     for ns in (3, 7):
         for seed in (1, 2, 3):
             name = f"15M-NS{ns}-s{seed}"
-            entries.append(previous.get(name, dict(name=name, owner="C", size="15M", opt="Muon", stage="NS", steps=1700, seed=seed, state="external")))
+            folder = ROOT / "runs" / name
+            result = folder / "result.json"
+            row = previous.get(name, dict(name=name, owner="C", size="15M", opt="Muon",
+                                          stage="NS", steps=1700, seed=seed, state="external"))
+            if result.exists():
+                row = dict(json.loads(result.read_text()), state="done", owner="C")
+            elif folder.exists():
+                row["state"] = "incomplete"
+            entries.append(row)
     fields = "name owner size stage opt seed steps lr head_lr state val_loss step_s seconds gpu_h url commit run_id".split()
     with (ROOT / "runs.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fields, extrasaction="ignore", lineterminator="\n")

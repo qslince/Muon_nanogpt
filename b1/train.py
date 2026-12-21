@@ -31,7 +31,8 @@ def optimizers(model, job):
     adam = torch.optim.AdamW(head, lr=job["head_lr"], betas=(0.9, 0.95), weight_decay=0, fused=True)
     if job["opt"] == "AdamW":
         return [adam]
-    return [adam, gpt.Muon(model.transformer.h.parameters(), lr=job["lr"], backend_steps=5)]
+    return [adam, gpt.Muon(model.transformer.h.parameters(), lr=job["lr"],
+                           backend_steps=job.get("ns_steps", 5))]
 
 
 def train(job, model, train_data, val_data, run_id, log, accum=64, checks=1280):
@@ -85,6 +86,12 @@ def train(job, model, train_data, val_data, run_id, log, accum=64, checks=1280):
         if "val_loss" in row:
             client.log_batch(run_id, metrics=metrics)
             metrics.clear()
+            if job.get("stage") == "NS":
+                from ns import check_initial, save_checkpoint
+                if step == 0:
+                    check_initial(job, row["val_loss"])
+                elif step % job["checkpoint_every"] == 0 or step == steps:
+                    save_checkpoint(job, step, model._orig_mod, opts, train_data)
     elapsed = sum(times[10:]) / len(times[10:])
     return dict(job, val_loss=row["val_loss"], seconds=row["seconds"], step_s=elapsed, tokens=row["tokens"], tok_s=row["tokens"] / steps / elapsed)
 
@@ -92,15 +99,20 @@ def train(job, model, train_data, val_data, run_id, log, accum=64, checks=1280):
 def main(name):
     uri = os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5050").rstrip("/")
     mlflow.set_tracking_uri(uri)
-    job = next(j for size in STEPS for j in plan(size) if j["name"] == name)
+    if name.startswith("15M-NS"):
+        from ns import ns_job
+        job = ns_job(name)
+    else:
+        job = next(j for size in STEPS for j in plan(size) if j["name"] == name)
     size = job["size"]
     shape = model_config(size)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if subprocess.check_output(["git", "status", "--porcelain", "--", "b1/*.py", "configs/model-*.json", "b1/README.md", "b1/fineweb.sha256", "source_code/train_gpt2.py", "docs/pre-registration.md"], cwd=ROOT.parent):
         sys.exit("До серии фиксируется код и протокол")
-    rows = list(results(size))
-    assert all(r["commit"] == revision and r["tracker"] == uri for r in rows)
-    job = configure(job, rows)
+    if job["stage"] != "NS":
+        rows = list(results(size))
+        assert all(r["commit"] == revision and r["tracker"] == uri for r in rows)
+        job = configure(job, rows)
     data = Path(os.environ["FINEWEB"])
     names = [line.split()[1] for line in (ROOT / "fineweb.sha256").read_text().splitlines()]
     assert sorted(p.name for p in data.glob("fineweb_*.bin")) == names
@@ -113,6 +125,9 @@ def main(name):
     job.update(shape=shape, commit=revision, params=sum(p.numel() for p in model.parameters()), hidden=sum(p.numel() for p in model.transformer.h.parameters()))
     job.update(torch=str(torch.__version__), cuda=torch.version.cuda, gpu=torch.cuda.get_device_name(), python=sys.version.split()[0], mlflow_version=mlflow.__version__)
     assert "4080 SUPER" in job["gpu"]
+    if job["stage"] == "NS":
+        from ns import check_conditions
+        check_conditions(job)
     out = ROOT / "runs" / name
     out.mkdir(parents=True, exist_ok=False)
     (out / "config.json").write_text(json.dumps(job, indent=2))
@@ -121,6 +136,8 @@ def main(name):
         dist.init_process_group("nccl", init_method=f"file://{tmp}/init", rank=0, world_size=1, device_id=torch.device("cuda:0"))
         experiment = mlflow.set_experiment(job["project"])
         tags = {k: job[k] for k in ("owner", "size", "stage", "opt", "commit")}
+        if job["stage"] == "NS":
+            tags["ns_steps"] = str(job["ns_steps"])
         with mlflow.start_run(run_name=name, tags=tags) as run:
             run_id = run.info.run_id
             mlflow.log_params(job)
