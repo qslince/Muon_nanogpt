@@ -1,0 +1,33 @@
+{
+  "name": "15M-Muon-80-s1",
+  "size": "15M",
+  "stage": "final",
+  "opt": "Muon",
+  "seed": 1,
+  "steps": 1360,
+  "head_lr": 0.0007696136340726084,
+  "lr": 0.000570561549286001,
+  "tracker": "http://127.0.0.1:5050",
+  "project": "muon-vs-adamw",
+  "owner": "nikon",
+  "shape": {
+    "n_layer": 8,
+    "n_head": 3,
+    "n_embd": 384
+  },
+  "commit": "30e73c6e0c8da06d78ea86102c33630472857a1c",
+  "params": 33472512,
+  "hidden": 14155776,
+  "torch": "2.10.0+cu128",
+  "cuda": "12.8",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "python": "3.12.3",
+  "mlflow_version": "3.18.1",
+  "val_loss": 3.921705458872017,
+  "seconds": 3303.795494825994,
+  "step_s": 2.0677570227415063,
+  "tokens": 713031680,
+  "tok_s": 253553.96897885043,
+  "url": "http://127.0.0.1:5050/#/experiments/1/runs/37048792bd3a4050bcd7a40528a090ce",
+  "run_id": "37048792bd3a4050bcd7a40528a090ce"
+}
